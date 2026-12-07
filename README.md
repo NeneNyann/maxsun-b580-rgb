@@ -48,3 +48,18 @@ Static effects need no background updates and are not guaranteed to survive a po
 Normal cleanup removes the MAXSUN driver package while keeping the underlying Intel Xe PnP child device. Interrupted runs or cleanup failures may leave the driver installed.
 
 [Driver responsibilities, version and verification](DRIVER_AUDIT.md)
+
+## Add the device in OpenRGB
+
+Choose a DDP start command in an Administrator PowerShell.
+
+```powershell
+.\maxsun-b580-rgb.exe ddp
+.\maxsun-b580-rgb.exe ddp --background
+.\maxsun-b580-rgb.exe ddp --port 4049
+.\maxsun-b580-rgb.exe ddp --port 4049 --background
+```
+
+Stop the bridge with `ddp --stop`.
+
+Under **Settings → Manual Devices**, add a **DDP Device**. Set **Name** to `MAXSUN B580`, **IP** to `127.0.0.1`, **Port** to `4048` (or the port passed to `ddp --port`), and **LED Count** to `30`. Save and rescan.

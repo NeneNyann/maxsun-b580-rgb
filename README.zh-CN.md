@@ -48,3 +48,18 @@
 正常结束时移除 MAXSUN 驱动包，保留 Intel Xe 的底层 PnP 子设备。异常中断或清理失败时可能留下驱动。
 
 [驱动职责、版本与检验记录](DRIVER_AUDIT.md)
+
+## 在 OpenRGB 添加设备
+
+在管理员 PowerShell 中任选一条命令启动 DDP。
+
+```powershell
+.\maxsun-b580-rgb.exe ddp
+.\maxsun-b580-rgb.exe ddp --background
+.\maxsun-b580-rgb.exe ddp --port 4049
+.\maxsun-b580-rgb.exe ddp --port 4049 --background
+```
+
+用 `ddp --stop` 停止桥接。
+
+在 **Settings → Manual Devices** 中添加 **DDP Device**。**Name** 填 `MAXSUN B580`，**IP** 填 `127.0.0.1`，**Port** 填 `4048`（或 `ddp --port` 指定的端口），**LED Count** 填 `30`。保存后重新扫描设备。

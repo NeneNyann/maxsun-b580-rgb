@@ -69,7 +69,9 @@ pub fn parse_frame(values: &[String]) -> Result<[u8; FRAME_SIZE], String> {
 pub fn parse_rgb(value: &str) -> Result<Rgb, String> {
     let s = value.trim().trim_start_matches('#');
     if s.len() != 6 || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!("invalid color '{value}'; expected RRGGBB, e.g. FF8000"));
+        return Err(format!(
+            "invalid color '{value}'; expected RRGGBB, e.g. FF8000"
+        ));
     }
 
     Ok((

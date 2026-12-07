@@ -1,13 +1,14 @@
 use std::{io, mem::zeroed, ptr::null_mut, thread, time::Duration};
 
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, GetLastError, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE},
-    Storage::FileSystem::{
-        CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
+    Foundation::{
+        CloseHandle, GetLastError, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE,
+        INVALID_HANDLE_VALUE,
     },
+    Storage::FileSystem::{CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING},
     System::{
-        IO::{DeviceIoControl, GetOverlappedResult, OVERLAPPED},
         Threading::CreateEventW,
+        IO::{DeviceIoControl, GetOverlappedResult, OVERLAPPED},
     },
 };
 
@@ -87,7 +88,12 @@ impl<'a> Peripheral<'a> {
 
         let mut overlapped: OVERLAPPED = unsafe { zeroed() };
         overlapped.hEvent = event;
-        let mut session = Self { device, event, overlapped, closed: false };
+        let mut session = Self {
+            device,
+            event,
+            overlapped,
+            closed: false,
+        };
         if let Err(error) = session.ioctl(IOCTL_OPEN_PERIPHERAL) {
             unsafe { CloseHandle(event) };
             session.closed = true;
@@ -104,7 +110,11 @@ impl<'a> Peripheral<'a> {
         let ok = unsafe {
             GetOverlappedResult(self.device.0, &mut self.overlapped, &mut transferred, 1)
         };
-        if ok == 0 { Err(last_error()) } else { Ok(transferred) }
+        if ok == 0 {
+            Err(last_error())
+        } else {
+            Ok(transferred)
+        }
     }
 
     fn ioctl(&mut self, code: u32) -> io::Result<()> {
@@ -121,7 +131,11 @@ impl<'a> Peripheral<'a> {
                 &mut self.overlapped,
             )
         };
-        let error = if started == 0 { unsafe { GetLastError() } } else { 0 };
+        let error = if started == 0 {
+            unsafe { GetLastError() }
+        } else {
+            0
+        };
         self.await_io(started, error).map(|_| ())
     }
 
@@ -136,7 +150,11 @@ impl<'a> Peripheral<'a> {
                 &mut self.overlapped,
             )
         };
-        let error = if started == 0 { unsafe { GetLastError() } } else { 0 };
+        let error = if started == 0 {
+            unsafe { GetLastError() }
+        } else {
+            0
+        };
 
         // Match MAXSUN's AacHal_x64.dll transport timing exactly: the HAL
         // waits 50 ms after issuing WriteFile before waiting for completion.
@@ -148,7 +166,10 @@ impl<'a> Peripheral<'a> {
         if written == data.len() as u32 {
             Ok(())
         } else {
-            Err(io::Error::new(io::ErrorKind::WriteZero, format!("short write: {written}/{}", data.len())))
+            Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                format!("short write: {written}/{}", data.len()),
+            ))
         }
     }
 
@@ -163,12 +184,19 @@ impl<'a> Peripheral<'a> {
                 &mut self.overlapped,
             )
         };
-        let error = if started == 0 { unsafe { GetLastError() } } else { 0 };
+        let error = if started == 0 {
+            unsafe { GetLastError() }
+        } else {
+            0
+        };
         let read = self.await_io(started, error)?;
         if read == data.len() as u32 {
             Ok(())
         } else {
-            Err(io::Error::new(io::ErrorKind::UnexpectedEof, format!("short read: {read}/{}", data.len())))
+            Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("short read: {read}/{}", data.len()),
+            ))
         }
     }
 

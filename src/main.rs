@@ -4,6 +4,8 @@
 compile_error!("maxsun-b580-rgb only supports Windows x64.");
 
 #[cfg(windows)]
+mod ddp;
+#[cfg(windows)]
 mod device;
 #[cfg(windows)]
 mod driver;
@@ -12,14 +14,16 @@ mod protocol;
 
 #[cfg(windows)]
 mod app {
-    use std::env;
+    use std::{
+        env,
+        io::{self, Write},
+    };
 
     use crate::{
+        ddp::{self, Mode},
         device::Device,
-        driver::DriverSession,
-        protocol::{
-            gradient, parse_frame, parse_rgb, probe_is_valid, solid, static_rainbow,
-        },
+        driver::{DriverCleanup, DriverSession},
+        protocol::{gradient, parse_frame, parse_rgb, probe_is_valid, solid, static_rainbow},
     };
 
     fn usage() {
@@ -31,9 +35,13 @@ mod app {
              maxsun-b580-rgb off\n  \
              maxsun-b580-rgb gradient <RRGGBB> <RRGGBB>\n  \
              maxsun-b580-rgb rainbow-static\n  \
-             maxsun-b580-rgb frame <30 x RRGGBB>\n\n\
-             All RGB commands write one persistent framebuffer and exit.\n\
-             No command keeps refreshing LEDs in the background."
+             maxsun-b580-rgb frame <30 x RRGGBB>\n  \
+             maxsun-b580-rgb {}\n  \
+             maxsun-b580-rgb ddp --stop\n\n\
+             The DDP bridge listens on 127.0.0.1 (UDP port {} by default).\n\
+             Use ddp --stop or press Ctrl+C in the foreground.",
+            ddp::START_USAGE,
+            ddp::DEFAULT_PORT
         );
     }
 
@@ -117,14 +125,77 @@ mod app {
         }
     }
 
+    fn serve_ddp(port: u16, mode: Mode) -> Result<(), String> {
+        let shutdown = ddp::Shutdown::new()?;
+        let socket =
+            ddp::bind(port).map_err(|e| format!("cannot listen on 127.0.0.1:{port}/UDP: {e}"))?;
+        if mode == Mode::Foreground {
+            ddp::install_shutdown_handler()
+                .map_err(|e| format!("cannot register Ctrl+C handler: {e}"))?;
+        }
+        let (mut driver, device) =
+            DriverSession::acquire(DriverCleanup::NewlyInstalled).map_err(|e| {
+                format!("driver: {e}. Start the bridge from an Administrator terminal.")
+            })?;
+
+        let result = (|| {
+            if shutdown.requested() {
+                return Err("bridge startup cancelled".into());
+            }
+            verified_probe(&device)?;
+            if shutdown.requested() {
+                return Err("bridge startup cancelled".into());
+            }
+            ddp::report_ready(mode, port)?;
+            ddp::serve(&socket, &device, &shutdown)
+        })();
+
+        drop(device);
+        driver
+            .cleanup()
+            .map_err(|e| format!("driver cleanup: {e}"))?;
+        result
+    }
+
+    fn run_ddp(args: &[String]) -> i32 {
+        let (port, mode) = match ddp::parse_args(args) {
+            Ok(options) => options,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return 2;
+            }
+        };
+        let result = match mode {
+            Mode::Background => ddp::start_background(port),
+            Mode::Stop => ddp::request_stop(),
+            Mode::Foreground | Mode::Worker => serve_ddp(port, mode),
+        };
+
+        match result {
+            Ok(()) => 0,
+            Err(error) => {
+                if mode == Mode::Worker {
+                    let mut output = io::stdout().lock();
+                    let _ = writeln!(output, "{error}").and_then(|()| output.flush());
+                } else {
+                    eprintln!("DDP: {error}");
+                }
+                1
+            }
+        }
+    }
+
     pub fn run() -> i32 {
         let args: Vec<String> = env::args().collect();
         if args.len() < 2 {
             usage();
             return 2;
         }
+        if args[1] == "ddp" {
+            return run_ddp(&args[2..]);
+        }
 
-        let (mut driver, device) = match DriverSession::acquire() {
+        let (mut driver, device) = match DriverSession::acquire(DriverCleanup::Always) {
             Ok(value) => value,
             Err(error) => {
                 eprintln!("driver: {error}\nRun from an elevated Administrator terminal.");
@@ -134,8 +205,6 @@ mod app {
 
         let result = execute(&device, &args);
 
-        // The device handle must be closed before removing the PnP devnode and
-        // deleting the driver package from Driver Store.
         drop(device);
 
         let cleanup = driver.cleanup();

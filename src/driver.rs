@@ -9,9 +9,13 @@ use std::{
 use windows_sys::Win32::{
     Devices::DeviceAndDriverInstallation::{
         DiUninstallDriverW, SetupCopyOEMInfW, UpdateDriverForPlugAndPlayDevicesW,
-        INSTALLFLAG_FORCE, INSTALLFLAG_NONINTERACTIVE, SP_COPY_NOOVERWRITE, SPOST_PATH,
+        INSTALLFLAG_FORCE, INSTALLFLAG_NONINTERACTIVE, SPOST_PATH, SP_COPY_NOOVERWRITE,
     },
-    Foundation::{GetLastError, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND},
+    Foundation::{
+        CloseHandle, GetLastError, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND,
+        HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    },
+    System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
 };
 
 use crate::device::{Device, DEVICE_PATH};
@@ -67,37 +71,86 @@ impl Drop for TempDriver {
     }
 }
 
+struct DriverLock(HANDLE);
+
+impl DriverLock {
+    fn acquire() -> Result<Self, String> {
+        let name = wide(r"Global\maxsun-b580-rgb");
+        let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+        if handle.is_null() {
+            return Err(format!("create MAXSUN driver mutex: {}", last_error()));
+        }
+
+        let error = match unsafe { WaitForSingleObject(handle, 0) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => return Ok(Self(handle)),
+            WAIT_TIMEOUT => "another maxsun-b580-rgb command is using the driver".into(),
+            _ => format!("lock MAXSUN driver mutex: {}", last_error()),
+        };
+        unsafe { CloseHandle(handle) };
+        Err(error)
+    }
+}
+
+impl Drop for DriverLock {
+    fn drop(&mut self) {
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
+}
+
+pub enum DriverCleanup {
+    Always,
+    NewlyInstalled,
+}
+
 pub struct DriverSession {
-    _temp: TempDriver,
-    published_inf: PathBuf,
-    cleaned: bool,
+    published_inf: Option<PathBuf>,
+    _lock: DriverLock,
 }
 
 impl DriverSession {
-    pub fn acquire() -> Result<(Self, Device), String> {
-        // Always own the complete lifecycle, including a package left behind by
-        // a previous interrupted run. No "already present -> don't clean" path.
+    pub fn acquire(cleanup: DriverCleanup) -> Result<(Self, Device), String> {
+        let mut session = Self {
+            published_inf: None,
+            _lock: DriverLock::acquire()?,
+        };
+        if matches!(cleanup, DriverCleanup::NewlyInstalled) {
+            match Device::open() {
+                Ok(device) => return Ok((session, device)),
+                Err(error)
+                    if matches!(
+                        error.raw_os_error().map(|code| code as u32),
+                        Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+                    ) => {}
+                Err(error) => return Err(format!("open {DEVICE_PATH}: {error}")),
+            }
+        }
+
         let temp = TempDriver::create().map_err(|e| format!("extract embedded driver: {e}"))?;
-        let published_inf = stage(&temp.inf)?;
-        bind(&temp.inf)?;
+        let (published_inf, newly_staged) = stage(&temp.inf)?;
+        if newly_staged || matches!(cleanup, DriverCleanup::Always) {
+            session.published_inf = Some(published_inf);
+        }
 
-        let device = wait_for_device_present(Duration::from_secs(8))
-            .ok_or_else(|| format!("driver bound, but {DEVICE_PATH} did not appear"))?;
-
-        Ok((
-            Self {
-                _temp: temp,
-                published_inf,
-                cleaned: false,
+        let device = bind(&temp.inf).and_then(|()| {
+            wait_for_device_present(Duration::from_secs(8))
+                .ok_or_else(|| format!("driver bound, but {DEVICE_PATH} did not appear"))
+        });
+        match device {
+            Ok(device) => Ok((session, device)),
+            Err(error) => match session.cleanup() {
+                Ok(()) => Err(error),
+                Err(cleanup_error) => Err(format!("{error}; driver cleanup: {cleanup_error}")),
             },
-            device,
-        ))
+        }
     }
 
     pub fn cleanup(&mut self) -> Result<(), String> {
-        if self.cleaned {
+        let Some(inf) = &self.published_inf else {
             return Ok(());
-        }
+        };
 
         // Do NOT remove the Intel Xe/Resource Hub child devnode. It is a real
         // PnP child and Windows will simply re-enumerate it. Removing it also
@@ -106,7 +159,7 @@ impl DriverSession {
         // DiUninstallDriverW is exactly what we want here: it detaches this
         // package from every device using it, installs another matching driver
         // (or the null driver), and then removes this package from Driver Store.
-        uninstall_driver_package(&self.published_inf)?;
+        uninstall_driver_package(inf)?;
 
         // The MAXSUN-created user-visible DOS device must disappear once the
         // driver is detached. The underlying Intel child devnode may remain,
@@ -114,11 +167,11 @@ impl DriverSession {
         if !wait_for_device_absent(Duration::from_secs(8)) {
             return Err(format!(
                 "cleanup incomplete: {DEVICE_PATH} is still openable after uninstalling {}",
-                self.published_inf.display()
+                inf.display()
             ));
         }
 
-        self.cleaned = true;
+        self.published_inf = None;
         Ok(())
     }
 }
@@ -129,7 +182,7 @@ impl Drop for DriverSession {
     }
 }
 
-fn stage(source_inf: &Path) -> Result<PathBuf, String> {
+fn stage(source_inf: &Path) -> Result<(PathBuf, bool), String> {
     let source = wide(source_inf);
     let mut destination = vec![0u16; 32768];
     let mut required = 0u32;
@@ -164,7 +217,8 @@ fn stage(source_inf: &Path) -> Result<PathBuf, String> {
         return Err("SetupCopyOEMInfW did not return the published OEM INF path".into());
     }
 
-    Ok(PathBuf::from(String::from_utf16_lossy(&destination[..len])))
+    let published_inf = PathBuf::from(String::from_utf16_lossy(&destination[..len]));
+    Ok((published_inf, ok != 0))
 }
 
 fn bind(source_inf: &Path) -> Result<(), String> {
